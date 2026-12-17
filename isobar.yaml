@@ -1,0 +1,183 @@
+version: "1"
+kind: miner
+slug: isobar
+protocol: generic
+name: Isobar Weather Verify, Storm Alert and Forecast
+description: >
+  Weather answers read from public sources, refused when the place or the request cannot be pinned down.
+  Forecast verification compares a claimed high, low or rainfall with the recorded weather for a past local day from
+  the Open-Meteo historical archive (ERA5 reanalysis), cross-checked against the nearest NOAA GHCN-Daily station when
+  one reported, and gives the observed values with units and a verified or not verified verdict with its tolerance;
+  future or same-day dates are refused. Storm alerts combine official warnings (NWS alerts API for the US,
+  MeteoAlarm for European countries) with Open-Meteo forecast gusts, rainfall and thunder into a 0 to 1 risk score and
+  a LOW, MODERATE, HIGH or SEVERE grade; no active warnings is an answer, not an error. Forecasts come from Open-Meteo
+  with the NWS hourly gridpoint forecast as a cross-check for US points. Places are geocoded with Open-Meteo; an
+  ambiguous or unknown name is refused with candidates, never guessed. No API keys.
+base_url: https://34-9-78-236.sslip.io/isobar
+
+rate_limit_per_sec: 2
+cache_ttl_sec: 0
+circuit_threshold: 5
+circuit_cooldown_seconds: 30
+
+limitations:
+  - code: MAX_PARAM_LENGTH
+    message: every parameter must be at most 256 characters
+    param: location
+    property: length
+    value_num: 256
+    operator: lte
+  - code: WINDOW_HOURS
+    message: window_hours must be an integer from 1 to 240 (default 24)
+    param: window_hours
+    property: value
+    value_num: 240
+    operator: lte
+  - code: PAST_DATES_ONLY
+    message: verification needs a date before today in the place's own time zone, from 1940-01-01
+  - code: WARNING_FEEDS
+    message: official warnings come from NWS (US) and MeteoAlarm (Europe); other countries are answered from the forecast alone and flagged alerts_checked no_official_feed
+
+endpoints:
+  - path: /verify
+    external_path: /verify
+    method: GET
+    description: >
+      WEATHER_FORECAST_VERIFY_GENERAL. Answers "what was the weather in London on 2026-11-20" with the recorded
+      high and low in Celsius, precipitation in millimetres and the dominant condition, from the Open-Meteo archive
+      (ERA5) with a NOAA station cross-check. Optional claim_* parameters turn it into a check of a forecast claim,
+      with a verified or not_verified verdict per value and overall.
+    intents: [WEATHER_FORECAST_VERIFY_GENERAL]
+    params:
+      query:
+        required:
+          - name: location
+            type: string
+            intents: ["*"]
+            description: "City or place name, optionally with region or country ('Springfield, Illinois'), or 'lat,lon'."
+          - name: date
+            type: string
+            intents: ["*"]
+            description: "Past date to verify, YYYY-MM-DD, in the place's local calendar."
+        optional:
+          - name: claim_temp_max
+            type: string
+            intents: ["*"]
+            description: "Claimed high, for example 24, 75F or 24 C."
+          - name: claim_temp_min
+            type: string
+            intents: ["*"]
+            description: "Claimed low."
+          - name: claim_precipitation
+            type: string
+            intents: ["*"]
+            description: "Claimed precipitation, for example 5 mm or 0.2 in."
+          - name: tolerance_c
+            type: string
+            intents: ["*"]
+            description: "Temperature tolerance in Celsius (default 2)."
+
+  - path: /storm
+    external_path: /storm
+    method: GET
+    description: >
+      STORM_ALERT_GENERAL. Answers "is there a storm risk in Miami in the next 48 hours" with a 0 to 1 risk score and
+      a LOW, MODERATE, HIGH or SEVERE grade, the peak gust in km/h and total precipitation in millimetres for the
+      window, and the active or upcoming official warnings (NWS in the US, MeteoAlarm in Europe) that apply.
+    intents: [STORM_ALERT_GENERAL]
+    params:
+      query:
+        required:
+          - name: location
+            type: string
+            intents: ["*"]
+            description: "City or place name, optionally with region or country."
+        optional:
+          - name: window_hours
+            type: integer
+            intents: ["*"]
+            description: "Window to assess in hours, 1 to 240 (default 24)."
+
+  - path: /forecast
+    external_path: /forecast
+    method: GET
+    description: >
+      WEATHER_FORECAST_GENERAL. Answers "what is the weather in Tokyo over the next 24 hours" with the forecast high
+      and low in Celsius, the peak precipitation probability in percent and the expected condition, from Open-Meteo,
+      cross-checked against NWS gridpoints for US places.
+    intents: [WEATHER_FORECAST_GENERAL]
+    params:
+      query:
+        required:
+          - name: location
+            type: string
+            intents: ["*"]
+            description: "City or place name, optionally with region or country."
+        optional:
+          - name: window_hours
+            type: integer
+            intents: ["*"]
+            description: "Forecast window in hours, 1 to 240 (default 24)."
+
+input_schema:
+  type: object
+  properties:
+    location:
+      type: string
+      description: City or place name.
+    date:
+      type: string
+      description: Past date, YYYY-MM-DD.
+    window_hours:
+      type: integer
+      minimum: 1
+      maximum: 240
+      description: Window in hours.
+
+semantics:
+  signal_mapping:
+    label_field: answer
+    confidence_field: confidence
+    reason_field: reason
+  supported_intents:
+    - WEATHER_FORECAST_VERIFY_GENERAL
+    - STORM_ALERT_GENERAL
+    - WEATHER_FORECAST_GENERAL
+
+intent_mapping:
+  WEATHER_FORECAST_VERIFY_GENERAL:
+    endpoint: /verify
+    input:
+      location: { from: location }
+      date: { from: date }
+    output:
+      location: { path: location }
+      date: { path: date }
+      temp_max_c: { path: temp_max_c, unit: degrees Celsius }
+      temp_min_c: { path: temp_min_c, unit: degrees Celsius }
+      precipitation_mm: { path: precipitation_mm, unit: mm }
+      condition: { path: condition }
+  STORM_ALERT_GENERAL:
+    endpoint: /storm
+    input:
+      location: { from: location }
+      window_hours: { from: window_hours }
+    output:
+      location: { path: location }
+      risk_score: { path: risk_score }
+      risk_level: { path: risk_level }
+      peak_gust_kmh: { path: peak_gust_kmh, unit: km/h }
+      precipitation_mm: { path: precipitation_mm, unit: mm }
+      window: { path: window }
+  WEATHER_FORECAST_GENERAL:
+    endpoint: /forecast
+    input:
+      location: { from: location }
+      window_hours: { from: window_hours }
+    output:
+      location: { path: location }
+      when: { path: when }
+      temp_max_c: { path: temp_max_c, unit: degrees Celsius }
+      temp_min_c: { path: temp_min_c, unit: degrees Celsius }
+      precipitation_probability_pct: { path: precipitation_probability_pct, unit: percent }
+      condition: { path: condition }

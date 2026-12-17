@@ -47,12 +47,11 @@ export function levelOf(score: number): "LOW" | "MODERATE" | "HIGH" | "SEVERE" {
   return score < 0.25 ? "LOW" : score < 0.5 ? "MODERATE" : score < 0.75 ? "HIGH" : "SEVERE";
 }
 
-/** Does a MeteoAlarm warning area name refer to this place? Town, county and district names; the region only on an exact match. */
+/** Does a MeteoAlarm warning area name refer to this place? Only an exact (accent- and case-insensitive) match of the place, its county, district or region name: "Sierra de Madrid" is not Madrid. */
 export function areaMatches(area: string, place: Place): boolean {
-  const a = ` ${norm(area)} `;
-  const tokens = [place.name, place.admin2, place.admin3].filter((t): t is string => !!t && norm(t).length >= 4).map(norm);
-  if (tokens.some((t) => a.includes(` ${t} `))) return true;
-  return !!place.admin1 && norm(place.admin1) === norm(area);
+  const a = norm(area);
+  if (!a) return false;
+  return [place.name, place.admin3, place.admin2, place.admin1].some((t) => !!t && norm(t) === a);
 }
 
 export function createStorm(ctx: Ctx, deps: { geo: (s: string) => Promise<Place>; hourly: ReturnType<typeof createHourly> }) {

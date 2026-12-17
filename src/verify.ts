@@ -62,7 +62,7 @@ export function createVerify(ctx: Ctx) {
       const d = 0.3;
       const bbox = [place.latitude + d, place.longitude - d, place.latitude - d, place.longitude + d].map((x) => round(x, 4)).join(",");
       const search = `https://www.ncei.noaa.gov/access/services/search/v1/data?dataset=daily-summaries&bbox=${bbox}&startDate=${date}T00:00:00&endDate=${date}T23:59:59&dataTypes=TMAX&limit=10`;
-      const s = await fetchJson(ctx, search);
+      const s = await fetchJson(ctx, search, undefined, 15_000);
       const found: { id: string; name: string; distance_km: number }[] = [];
       for (const r of s.json?.results ?? []) {
         const st = r?.stations?.[0];
@@ -74,7 +74,7 @@ export function createVerify(ctx: Ctx) {
       const near = found.filter((f) => f.distance_km <= 35).slice(0, 5);
       if (!near.length) return null;
       const url = `https://www.ncei.noaa.gov/access/services/data/v1?dataset=daily-summaries&stations=${near.map((n) => n.id).join(",")}&startDate=${date}&endDate=${date}&dataTypes=TMAX,TMIN,PRCP&units=metric&format=json`;
-      const r = await fetchJson(ctx, url);
+      const r = await fetchJson(ctx, url, undefined, 15_000);
       if (r.status !== 200 || !Array.isArray(r.json)) return null;
       for (const n of near) {
         const row = r.json.find((x: any) => x.STATION === n.id && x.DATE === date && x.TMAX != null && String(x.TMAX).trim() !== "");

@@ -29,6 +29,8 @@ function clientIp(req: IncomingMessage): string {
 const server = createServer(async (req, res) => {
   const started = performance.now();
   const url = new URL(req.url ?? "/", "http://isobar");
+  // hosted behind a reverse proxy at /isobar: accept the prefix whether or not the proxy strips it
+  if (url.pathname === "/isobar" || url.pathname.startsWith("/isobar/")) url.pathname = url.pathname.slice("/isobar".length) || "/";
   const ip = clientIp(req);
   let status = 0;
   let error: string | undefined;

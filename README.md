@@ -1,15 +1,46 @@
-# Isobar (work in progress, not finished)
+# Isobar
 
-Weather miner for WEATHER_FORECAST_VERIFY_GENERAL (/verify), STORM_ALERT_GENERAL (/storm), WEATHER_FORECAST_GENERAL (/forecast).
+A Telegraph miner for three weather intents, one endpoint each. No API keys. TypeScript on Node 24, same shape as Plumb (route table, `HttpError` refusals, one request-log line per call, `answer` / `confidence` / `reason` on every reply). `isobar.yaml` maps the signal to those three fields.
 
-## Done
-- src: geo (Open-Meteo geocoding, ambiguity refusal), verify (ERA5 archive + NOAA NCEI cross-check), forecast (Open-Meteo + NWS gridpoints), storm (NWS alerts + MeteoAlarm with slow-feed fallback), explain (answer/confidence/reason), app route table, server, request log.
-- scripts/record.ts records live responses into test/fixtures/recorded.json (31 scenarios, recorded 2026-12-17). Typecheck is clean.
+| Intent | Endpoint | Sources |
+|---|---|---|
+| WEATHER_FORECAST_VERIFY_GENERAL | `GET /verify?location=&date=` (optional `claim_temp_max`, `claim_temp_min`, `claim_precipitation`, `tolerance_c`, `tolerance_mm`) | Open-Meteo archive (ERA5); nearest NOAA GHCN-Daily station (NCEI) as cross-check; ECMWF analysis series for the last ~2 days before ERA5 exists, named in `source` |
+| STORM_ALERT_GENERAL | `GET /storm?location=&window_hours=` | NWS alerts API (US), MeteoAlarm country feeds (Europe), Open-Meteo hourly gusts, rain and thunder |
+| WEATHER_FORECAST_GENERAL | `GET /forecast?location=&window_hours=` | Open-Meteo forecast; NWS hourly gridpoints cross-check for US points |
 
-## Not done
-- test/*.test.ts (replay of recorded.json plus synthetic cases: ambiguous names, timezone edges, future date refused, no alerts answered, unit mismatch, alert-present NWS and MeteoAlarm).
-- isobar.yaml (copy plumb.yaml shape; signal_mapping answer/confidence/reason; endpoints /verify, /forecast, /storm; params location, date, window_hours).
-- Live local run of the server and README live-check notes.
-- Known bug: MeteoAlarm areaMatches treats "Sierra de Madrid" as Madrid city (matches on the place name as a word). Madrid then shows 15 warnings and MODERATE. Tighten to exact area name or admin1/admin2 equality.
-- Verify response fields: location, date, temp_max_c, temp_min_c, precipitation_mm, condition (match the live schema). Storm: risk_score, risk_level, peak_gust_kmh, precipitation_mm, window. Forecast: when, temp_max_c, temp_min_c, precipitation_probability_pct, condition.
-- Nothing pushed, deployed or registered.
+Response fields are flat scalars named as in each intent's live schema (read from `devnode.telegraphprotocol.com/engine/v1/intents/<ID>` on 2026-12-17): verify `location, date, temp_max_c, temp_min_c, precipitation_mm, condition`; storm `location, risk_score, risk_level, peak_gust_kmh, precipitation_mm, window`; forecast `location, when, temp_max_c, temp_min_c, precipitation_probability_pct, condition`. Extra fields carry the evidence (source, cross-check, alerts).
+
+## Behaviour worth knowing
+- Places are geocoded with Open-Meteo. A qualifier after a comma ("Paris, Texas", "Springfield, IL") must match the place's region, county or country and is never dropped; a bare name shared by places of similar size is refused with candidates (`ambiguous_location`); unknown names are `unknown_location` (404). `lat,lon` is accepted.
+- Verify refuses a date that is not before today in the place's own time zone (`date_not_past`), dates before 1940, and a claim whose unit belongs to the other quantity (`unit_mismatch`). Verdicts: temperature within `tolerance_c` (default 2 °C); rain within the larger of `tolerance_mm` (default 2) and 25% of the recorded amount.
+- Storm: no active warnings is a normal answer. Risk score is the larger of the warning grade (minor 0.25, moderate 0.45, severe 0.7, extreme 0.9) and a forecast grade from gusts, rain, thunder and heavy snow. It is a screening index, not an official warning. MeteoAlarm areas are matched by exact area name to the place, its district, county or region, so unmatched warnings in the country are counted but not attributed. Countries with no free feed are answered from the forecast alone and flagged `alerts_checked: no_official_feed`.
+- Large MeteoAlarm feeds (Germany is 5.6 MB, about 22 s) are downloaded once, cached for 10 minutes and shared between requests. A request waits up to 12 s (`ISOBAR_FEED_WAIT_MS`); if the feed is still loading it answers from the forecast and says `alerts_checked: meteoalarm_slow`, with confidence 0.75. **The first storm request for a large country after a restart is therefore forecast-only and takes about 12 s; the next is complete.**
+- The server also accepts a `/isobar` path prefix, whether or not the proxy strips it. `GET /isobar.yaml` serves the miner YAML.
+
+## Run
+```powershell
+npm install
+npm test          # 30 tests, no network
+npm run typecheck
+$env:PORT = 8094; npm start
+npm run record    # re-records test/fixtures/recorded.json from the live services
+```
+
+## Tests
+`test/fixtures/recorded.json` holds 31 scenarios recorded from the live services on 2026-12-17 and replayed with the recorded clock and no network. Large MeteoAlarm feeds are trimmed to the warnings naming the place plus a few others. Synthetic upstreams (hand-built responses, labelled in the test file) cover states the live run did not show: an NWS Tornado Warning in force (expired and exercise alerts ignored), MeteoAlarm exact-area matching ("Sierra de Madrid" is not Madrid), an unreachable feed, hail and heavy rain, today's date in Auckland vs Honolulu, an archive with no values yet, and an archive outage (one retry, then 502). Also: ambiguous and unknown places, a future window refused, no active alerts answered, unit mismatch, claim verdicts, Fahrenheit conversion, window bounds, request log, YAML mapping.
+
+## Live local checks (2026-12-17, port 8094, real upstreams, not deployed)
+| Request | Result |
+|---|---|
+| `/health` | 200 |
+| `/verify` London 2026-11-20 | 200, 9.4 / 3.7 °C, 0 mm, overcast, ERA5; no NOAA station that day (`cross_check: unavailable`); 5.5 s |
+| `/isobar/verify` New York 2026-12-01 claim 48F | 200, Central Park station agrees; 6.1 s (NCEI is the slow part) |
+| `/verify` London 2026-12-30 | 400 `date_not_past` |
+| `/verify` claim `12mm` as a temperature | 400 `unit_mismatch` |
+| `/forecast` Denver, CO 24 h | 200, NWS gridpoints agree within 0.6 °C; 1.5 s |
+| `/forecast` Springfield | 400 `ambiguous_location` with five candidates |
+| `/storm` Miami 48 h | 200, HIGH 0.539, one NWS Rip Current Statement; 2.1 s |
+| `/storm` Berlin 24 h, first call | 200 LOW, `meteoalarm_slow` after 12 s; second call 9 ms, `meteoalarm` |
+| `/storm` Qwzxplatz | 404 `unknown_location` |
+
+Not checked: behaviour behind Caddy, and a real MeteoAlarm warning being attributed to a place (only the synthetic test and the Madrid recording, which correctly found none).
