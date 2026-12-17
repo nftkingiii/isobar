@@ -2,7 +2,7 @@ version: "1"
 kind: miner
 slug: isobar
 protocol: generic
-name: Isobar Weather Verify, Storm Alert and Forecast
+name: Isobar Weather Check, Verify, Storm Alert and Forecast
 description: >
   Weather answers read from public sources, refused when the place or the request cannot be pinned down.
   Forecast verification compares a claimed high, low or rainfall with the recorded weather for a past local day from
@@ -12,7 +12,9 @@ description: >
   MeteoAlarm for European countries) with Open-Meteo forecast gusts, rainfall and thunder into a 0 to 1 risk score and
   a LOW, MODERATE, HIGH or SEVERE grade; no active warnings is an answer, not an error. Forecasts come from Open-Meteo
   with the NWS hourly gridpoint forecast as a cross-check for US points. Places are geocoded with Open-Meteo; an
-  ambiguous or unknown name is refused with candidates, never guessed. No API keys.
+  ambiguous or unknown name is refused with candidates, never guessed. Current temperature is Open-Meteo's 2 m air
+  temperature for the place, unrounded in degrees Celsius, cross-checked against MET Norway and refused when the
+  reading is more than two hours old. No API keys.
 base_url: https://34-9-78-236.sslip.io/isobar
 
 rate_limit_per_sec: 2
@@ -119,6 +121,23 @@ endpoints:
             intents: ["*"]
             description: "Forecast window in hours, 1 to 240 (default 24)."
 
+  - path: /temperature
+    external_path: /temperature
+    method: GET
+    description: >
+      WEATHER_CHECK_TEMPERATURE. Answers "what is the current air temperature in London, in degrees Celsius" with
+      temperature_c, the 2 m air temperature now from Open-Meteo, with the observation time and a MET Norway
+      cross-check. A place that is ambiguous or unknown is refused, and a reading older than two hours is refused
+      instead of being presented as current.
+    intents: [WEATHER_CHECK_TEMPERATURE]
+    params:
+      query:
+        required:
+          - name: location
+            type: string
+            intents: ["*"]
+            description: "City or place name, optionally with region or country, or 'lat,lon'."
+
 input_schema:
   type: object
   properties:
@@ -143,6 +162,7 @@ semantics:
     - WEATHER_FORECAST_VERIFY_GENERAL
     - STORM_ALERT_GENERAL
     - WEATHER_FORECAST_GENERAL
+    - WEATHER_CHECK_TEMPERATURE
 
 intent_mapping:
   WEATHER_FORECAST_VERIFY_GENERAL:
@@ -181,3 +201,9 @@ intent_mapping:
       temp_min_c: { path: temp_min_c, unit: degrees Celsius }
       precipitation_probability_pct: { path: precipitation_probability_pct, unit: percent }
       condition: { path: condition }
+  WEATHER_CHECK_TEMPERATURE:
+    endpoint: /temperature
+    input:
+      location: { from: location }
+    output:
+      temperature_c: { path: temperature_c, unit: degrees Celsius }

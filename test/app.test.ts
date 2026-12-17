@@ -331,3 +331,99 @@ test("routing: unknown paths 404, oversize parameters 400", async () => {
   assert.equal(r.status, 400);
   assert.equal(r.body.error, "param_too_long");
 });
+
+// ---- WEATHER_CHECK_TEMPERATURE ----
+
+const recordedTemp: Scenario[] = JSON.parse(readFileSync(new URL("./fixtures/recorded-temperature.json", import.meta.url), "utf8"));
+async function replayTemp(name: string) {
+  const s = recordedTemp.find((x) => x.name === name);
+  assert.ok(s, `no recorded scenario ${name}`);
+  const { fetch, misses } = replayFetch(s.entries);
+  const r = await createApp(ctxFor(fetch, s.now))(s.path, new URLSearchParams(s.query));
+  return { s, r, misses };
+}
+
+test("temperature: every recorded live scenario replays to the same answer", async () => {
+  assert.ok(recordedTemp.length >= 7);
+  for (const s of recordedTemp) {
+    const { r, misses } = await replayTemp(s.name);
+    assert.equal(r.status, s.status, s.name);
+    assert.deepEqual(JSON.parse(JSON.stringify(r.body)), s.body, s.name);
+    assert.deepEqual(misses, [], s.name);
+  }
+});
+
+test("temperature: the scored field is a flat number in degrees Celsius, with answer, confidence and reason", async () => {
+  for (const n of ["temperature london", "temperature karachi", "temperature tokyo"]) {
+    const { r } = await replayTemp(n);
+    assert.equal(r.status, 200, n);
+    assert.equal(typeof r.body.temperature_c, "number", n);
+    assert.ok((r.body.temperature_c as number) > -90 && (r.body.temperature_c as number) < 60, n);
+    assert.match(String(r.body.answer), new RegExp(`${r.body.temperature_c} °C`));
+    assert.ok(typeof r.body.confidence === "number" && r.body.confidence > 0.8 && r.body.confidence <= 1, n);
+    assert.ok(!/undefined|NaN|null/.test(`${r.body.answer} ${r.body.reason}`), n);
+    for (const v of Object.values(r.body)) assert.ok(typeof v !== "object" || v === null, n);
+  }
+});
+
+test("temperature: places resolve as for the other endpoints, coordinates included", async () => {
+  assert.match(String((await replayTemp("temperature qualified paris texas")).r.body.location), /Texas/);
+  assert.equal((await replayTemp("temperature coordinates")).r.body.latitude, 40.71);
+  const amb = (await replayTemp("temperature ambiguous")).r;
+  assert.equal(amb.status, 400);
+  assert.equal(amb.body.error, "ambiguous_location");
+  const unk = (await replayTemp("temperature unknown")).r;
+  assert.equal(unk.status, 404);
+  assert.equal(unk.body.error, "unknown_location");
+  const app = createApp(ctxFor(async () => { throw new Error("no network"); }, NOW));
+  assert.equal((await app("/temperature", new URLSearchParams())).body.error, "missing_location");
+});
+
+const tempApp = (omTime: string, omTemp: unknown, met: () => Response) =>
+  createApp(
+    ctxFor(
+      synth({
+        geocoding: geoOf([place({ name: "Zed", population: 500000 })]),
+        "api.open-meteo.com": () => json({ current: { time: omTime, temperature_2m: omTemp } }),
+        "api.met.no": met,
+      }),
+      NOW,
+    ),
+  );
+const metOf = (t: number) => () => json({ properties: { timeseries: [{ data: { instant: { details: { air_temperature: t } } } }] } });
+
+test("temperature: the Open-Meteo value is reported unrounded; a second source that differs only lowers confidence", async () => {
+  const agree = await tempApp("2026-12-17T19:45", 12.34, metOf(11.9))("/temperature", new URLSearchParams({ location: "Zed" }));
+  assert.equal(agree.body.temperature_c, 12.34);
+  assert.equal(agree.body.age_minutes, 15);
+  assert.equal(agree.body.cross_check, "agrees");
+  const differ = await tempApp("2026-12-17T19:45", 12.34, metOf(20))("/temperature", new URLSearchParams({ location: "Zed" }));
+  assert.equal(differ.body.temperature_c, 12.34);
+  assert.equal(differ.body.cross_check, "differs");
+  assert.ok((differ.body.confidence as number) < (agree.body.confidence as number));
+});
+
+test("temperature: an unreachable second source is flagged, the answer still stands", async () => {
+  const r = await tempApp("2026-12-17T19:45", -3.5, () => json({}, 503))("/temperature", new URLSearchParams({ location: "Zed" }));
+  assert.equal(r.status, 200);
+  assert.equal(r.body.temperature_c, -3.5);
+  assert.equal(r.body.cross_check, "unavailable");
+  assert.match(String(r.body.reason), /no second source/);
+});
+
+test("temperature: a stale or missing reading is refused, never presented as current", async () => {
+  const stale = await tempApp("2026-12-17T10:00", 5, metOf(5))("/temperature", new URLSearchParams({ location: "Zed" }));
+  assert.equal(stale.status, 502);
+  assert.equal(stale.body.error, "observation_stale");
+  const none = await tempApp("2026-12-17T19:45", null, metOf(5))("/temperature", new URLSearchParams({ location: "Zed" }));
+  assert.equal(none.status, 502);
+  assert.equal(none.body.error, "temperature_unavailable");
+});
+
+test("temperature: Open-Meteo down gives 502 after one retry, not a guess from the second source", async () => {
+  let calls = 0;
+  const app = createApp(ctxFor(synth({ geocoding: geoOf([place({ name: "Zed", population: 500000 })]), "api.open-meteo.com": () => { calls++; throw new TypeError("down"); }, "api.met.no": metOf(9) }), NOW));
+  const r = await app("/temperature", new URLSearchParams({ location: "Zed" }));
+  assert.equal(r.status, 502);
+  assert.equal(calls, 2);
+});

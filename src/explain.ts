@@ -57,6 +57,17 @@ export function explain(path: string, b: Body): { answer: string; confidence: nu
         reason: `Open-Meteo hourly forecast (best-match blend of national weather models) for ${b.hours_covered} hours from ${b.when}; the high and low are the extremes of the hourly 2 m temperatures in that window and the condition is the most significant weather lasting two hours or more.${nws}`,
       };
     }
+    case "/temperature": {
+      const second =
+        b.cross_check === "unavailable"
+          ? " MET Norway could not be reached, so there is no second source."
+          : ` MET Norway's locationforecast gives ${n1(b.second_source_temperature_c)} °C for the same point, which ${b.cross_check === "agrees" ? "agrees within 3 °C" : `differs by ${n1(b.source_difference_c)} °C`}.`;
+      return {
+        answer: `The current air temperature in ${b.location} is ${b.temperature_c} °C (observed ${b.observed_at}).`,
+        confidence: b.cross_check === "agrees" ? 0.95 : b.cross_check === "differs" ? 0.8 : 0.88,
+        reason: `Open-Meteo current 2 m air temperature for ${b.latitude}, ${b.longitude}, valid ${b.age_minutes} minutes ago and reported unrounded in degrees Celsius.${second}`,
+      };
+    }
     case "/storm": {
       const warn = Number(b.alerts_count) > 0
         ? `${b.alerts_count} official warning${Number(b.alerts_count) > 1 ? "s" : ""} in force or due: ${b.top_alert} (${b.top_alert_severity})`

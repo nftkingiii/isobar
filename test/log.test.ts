@@ -31,6 +31,7 @@ test("isobar.yaml: signal mapping, supported intents and mapped endpoints exist"
   assert.equal(y.base_url, "https://34-9-78-236.sslip.io/isobar");
   const paths = new Set(y.endpoints.map((e: any) => e.path));
   for (const id of y.semantics.supported_intents) assert.ok(paths.has(y.intent_mapping[id].endpoint), id);
-  assert.equal(y.endpoints.length, 3);
+  assert.equal(y.endpoints.length, 4);
+  assert.ok(y.semantics.supported_intents.includes("WEATHER_CHECK_TEMPERATURE"));
   assert.deepEqual(Object.keys(y.intent_mapping).sort(), [...y.semantics.supported_intents].sort());
 });

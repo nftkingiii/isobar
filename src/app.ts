@@ -3,6 +3,7 @@ import { explain } from "./explain.ts";
 import { createForecast, createHourly, createNws } from "./forecast.ts";
 import { createGeo } from "./geo.ts";
 import { createStorm } from "./storm.ts";
+import { createTemperature } from "./temperature.ts";
 import { createVerify } from "./verify.ts";
 
 export const defaultCtx = (): Ctx => ({
@@ -19,6 +20,7 @@ export function createApp(ctx: Ctx = defaultCtx()) {
   const verify = createVerify(ctx);
   const forecast = createForecast(ctx, { geo, hourly, nws });
   const storm = createStorm(ctx, { geo, hourly });
+  const temperature = createTemperature(ctx, { geo });
   const p = (q: URLSearchParams, ...keys: string[]): string => {
     for (const k of keys) {
       const v = q.get(k);
@@ -40,6 +42,7 @@ export function createApp(ctx: Ctx = defaultCtx()) {
         tolerance_mm: p(q, "tolerance_mm"),
       }),
     "/forecast": (q) => forecast(p(q, "location", "place", "city"), parseWindow(p(q, "window_hours", "hours"))),
+    "/temperature": (q) => temperature(p(q, "location", "place", "city")),
     "/storm": (q) => storm(p(q, "location", "place", "city"), parseWindow(p(q, "window_hours", "hours"))),
   };
 

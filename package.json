@@ -10,7 +10,8 @@
     "start": "tsx src/server.ts",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "record": "tsx scripts/record.ts"
+    "record": "tsx scripts/record.ts",
+    "record:temperature": "tsx scripts/record-temperature.ts"
   },
   "dependencies": {
     "tsx": "4.19.0"
