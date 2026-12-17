@@ -1,0 +1,144 @@
+// Place names resolved with Open-Meteo's geocoding API (GeoNames data, no key).
+// A qualifier after a comma ("Paris, Texas", "Springfield, IL", "Cambridge, UK") must match the place's region,
+// county or country; it is never dropped. A bare name shared by places of similar size is refused with the
+// candidates instead of guessed.
+import { fetchJson, HttpError, TtlCache, type Ctx } from "./core.ts";
+
+export interface Place {
+  name: string;
+  admin1?: string;
+  admin2?: string;
+  admin3?: string;
+  country?: string;
+  country_code?: string;
+  latitude: number;
+  longitude: number;
+  timezone: string;
+  population?: number;
+  label: string;
+  /** "geocoded" for a name, "coordinates" for a lat,lon pair given directly */
+  resolved_by: "geocoded" | "coordinates";
+}
+
+const US_STATES: Record<string, string> = {
+  al: "alabama", ak: "alaska", az: "arizona", ar: "arkansas", ca: "california", co: "colorado", ct: "connecticut",
+  de: "delaware", fl: "florida", ga: "georgia", hi: "hawaii", id: "idaho", il: "illinois", in: "indiana", ia: "iowa",
+  ks: "kansas", ky: "kentucky", la: "louisiana", me: "maine", md: "maryland", ma: "massachusetts", mi: "michigan",
+  mn: "minnesota", ms: "mississippi", mo: "missouri", mt: "montana", ne: "nebraska", nv: "nevada", nh: "new hampshire",
+  nj: "new jersey", nm: "new mexico", ny: "new york", nc: "north carolina", nd: "north dakota", oh: "ohio",
+  ok: "oklahoma", or: "oregon", pa: "pennsylvania", ri: "rhode island", sc: "south carolina", sd: "south dakota",
+  tn: "tennessee", tx: "texas", ut: "utah", vt: "vermont", va: "virginia", wa: "washington", wv: "west virginia",
+  wi: "wisconsin", wy: "wyoming", dc: "district of columbia",
+};
+
+const COUNTRY_ALIASES: Record<string, string> = {
+  usa: "US", us: "US", "u.s.": "US", "u.s.a.": "US", "united states of america": "US", america: "US",
+  uk: "GB", "u.k.": "GB", britain: "GB", "great britain": "GB", "united kingdom": "GB",
+  uae: "AE", holland: "NL", "south korea": "KR", korea: "KR", russia: "RU", czech: "CZ", "czech republic": "CZ",
+};
+
+export const norm = (s: string): string =>
+  s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9.]+/g, " ").trim();
+
+function labelOf(r: { name: string; admin1?: string; country?: string }): string {
+  return [r.name, r.admin1 && r.admin1 !== r.name ? r.admin1 : undefined, r.country].filter(Boolean).join(", ");
+}
+
+function matchesQualifier(r: any, q: string): boolean {
+  const n = norm(q);
+  if (!n) return true;
+  const fields = [r.admin1, r.admin2, r.admin3, r.admin4, r.country].filter(Boolean).map((x: string) => norm(x));
+  if (fields.includes(n)) return true;
+  const cc = String(r.country_code ?? "").toUpperCase();
+  if (n.length === 2 && cc === n.toUpperCase()) return true;
+  if (COUNTRY_ALIASES[n] && COUNTRY_ALIASES[n] === cc) return true;
+  if (cc === "US" && US_STATES[n] && norm(r.admin1 ?? "") === US_STATES[n]) return true;
+  return false;
+}
+
+const COORDS = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[, ]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
+
+export function createGeo(ctx: Ctx) {
+  const cache = new TtlCache<any[]>(24 * 3600_000, ctx.now);
+  const tzCache = new TtlCache<string>(24 * 3600_000, ctx.now);
+
+  async function search(name: string): Promise<any[]> {
+    const key = norm(name);
+    const hit = cache.get(key);
+    if (hit) return hit;
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=20&language=en&format=json`;
+    const { status, json } = await fetchJson(ctx, url);
+    if (status !== 200 || !json) throw new HttpError(502, "geocoder_unavailable");
+    const rows = Array.isArray(json.results) ? json.results : [];
+    cache.set(key, rows);
+    return rows;
+  }
+
+  async function timezoneAt(lat: number, lon: number): Promise<string> {
+    const key = `${lat},${lon}`;
+    const hit = tzCache.get(key);
+    if (hit) return hit;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&timezone=auto&forecast_days=1&daily=weather_code`;
+    const { status, json } = await fetchJson(ctx, url);
+    if (status !== 200 || typeof json?.timezone !== "string") throw new HttpError(502, "timezone_unavailable");
+    tzCache.set(key, json.timezone);
+    return json.timezone;
+  }
+
+  return async function resolve(raw: string): Promise<Place> {
+    const text = raw.trim().replace(/\s+/g, " ");
+    if (!text) throw new HttpError(400, "missing_location");
+
+    const c = COORDS.exec(text);
+    if (c) {
+      const lat = Number(c[1]);
+      const lon = Number(c[2]);
+      if (Math.abs(lat) > 90 || Math.abs(lon) > 180) throw new HttpError(400, "invalid_coordinates");
+      const timezone = await timezoneAt(lat, lon);
+      return { name: `${lat},${lon}`, latitude: lat, longitude: lon, timezone, label: `${lat}, ${lon}`, resolved_by: "coordinates" };
+    }
+
+    const [head, ...quals] = text.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!head || head.length < 2) throw new HttpError(400, "unknown_location", { location: raw });
+    const rows = await search(head);
+    let pool = rows.filter((r) => quals.every((q) => matchesQualifier(r, q)));
+    if (!pool.length) {
+      throw new HttpError(404, "unknown_location", {
+        location: raw,
+        ...(rows.length && quals.length ? { note: `no place called ${head} in ${quals.join(", ")}` } : {}),
+      });
+    }
+    // exact-name matches first; alternate-name hits only when nothing matches the name itself
+    const exact = pool.filter((r) => norm(r.name) === norm(head));
+    if (exact.length) pool = exact;
+    pool = [...pool].sort((a, b) => (b.population ?? 0) - (a.population ?? 0));
+
+    const top = pool[0]!;
+    const second = pool[1];
+    const p1 = top.population ?? 0;
+    const p2 = second?.population ?? 0;
+    const clear = !second || top.feature_code === "PPLC" || (p1 >= 50_000 && p1 >= 4 * p2);
+    if (!clear) {
+      throw new HttpError(400, "ambiguous_location", {
+        location: raw,
+        candidates: pool.slice(0, 5).map((r) => labelOf(r)),
+        hint: "add the region or country, for example 'Springfield, Illinois'",
+      });
+    }
+    if (typeof top.timezone !== "string") throw new HttpError(404, "unknown_location", { location: raw });
+    return {
+      name: top.name,
+      admin1: top.admin1,
+      admin2: top.admin2,
+      admin3: top.admin3,
+      country: top.country,
+      country_code: top.country_code,
+      latitude: top.latitude,
+      longitude: top.longitude,
+      timezone: top.timezone,
+      population: top.population,
+      label: labelOf(top),
+      resolved_by: "geocoded",
+    };
+  };
+}
