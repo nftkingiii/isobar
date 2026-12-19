@@ -15,7 +15,7 @@ description: >
   ambiguous or unknown name is refused with candidates, never guessed. Current temperature is Open-Meteo's 2 m air
   temperature for the place, unrounded in degrees Celsius, cross-checked against MET Norway and refused when the
   reading is more than two hours old. No API keys.
-base_url: https://34-9-78-236.sslip.io/isobar
+base_url: https://isobar.up.railway.app
 
 rate_limit_per_sec: 2
 cache_ttl_sec: 0

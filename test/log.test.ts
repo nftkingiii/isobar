@@ -28,7 +28,7 @@ import { createApp } from "../src/app.ts";
 test("isobar.yaml: signal mapping, supported intents and mapped endpoints exist", () => {
   const y = parse(readFileSync(new URL("../isobar.yaml", import.meta.url), "utf8"));
   assert.deepEqual(y.semantics.signal_mapping, { label_field: "answer", confidence_field: "confidence", reason_field: "reason" });
-  assert.equal(y.base_url, "https://34-9-78-236.sslip.io/isobar");
+  assert.equal(y.base_url, "https://isobar.up.railway.app");
   const paths = new Set(y.endpoints.map((e: any) => e.path));
   for (const id of y.semantics.supported_intents) assert.ok(paths.has(y.intent_mapping[id].endpoint), id);
   assert.equal(y.endpoints.length, 4);
