@@ -64,6 +64,18 @@ function matchesQualifier(r: any, q: string): boolean {
 
 const COORDS = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[, ]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
 
+/** Capital used as the reference point when a bare US state name is given. New York and Washington stay the cities, Georgia stays ambiguous with the country. */
+const STATE_CAPITALS: Record<string, string> = {
+  alabama: "Montgomery", alaska: "Juneau", arizona: "Phoenix", arkansas: "Little Rock", california: "Sacramento", colorado: "Denver",
+  connecticut: "Hartford", delaware: "Dover", florida: "Tallahassee", hawaii: "Honolulu", idaho: "Boise", illinois: "Springfield",
+  indiana: "Indianapolis", iowa: "Des Moines", kansas: "Topeka", kentucky: "Frankfort", louisiana: "Baton Rouge", maine: "Augusta",
+  maryland: "Annapolis", massachusetts: "Boston", michigan: "Lansing", minnesota: "Saint Paul", mississippi: "Jackson", missouri: "Jefferson City",
+  montana: "Helena", nebraska: "Lincoln", nevada: "Carson City", "new hampshire": "Concord", "new jersey": "Trenton", "new mexico": "Santa Fe",
+  "north carolina": "Raleigh", "north dakota": "Bismarck", ohio: "Columbus", oklahoma: "Oklahoma City", oregon: "Salem", pennsylvania: "Harrisburg",
+  "rhode island": "Providence", "south carolina": "Columbia", "south dakota": "Pierre", tennessee: "Nashville", texas: "Austin", utah: "Salt Lake City",
+  vermont: "Montpelier", virginia: "Richmond", "west virginia": "Charleston", wisconsin: "Madison", wyoming: "Cheyenne",
+};
+
 export function createGeo(ctx: Ctx) {
   const cache = new TtlCache<any[]>(24 * 3600_000, ctx.now);
   const tzCache = new TtlCache<string>(24 * 3600_000, ctx.now);
@@ -102,6 +114,13 @@ export function createGeo(ctx: Ctx) {
       if (Math.abs(lat) > 90 || Math.abs(lon) > 180) throw new HttpError(400, "invalid_coordinates");
       const timezone = await timezoneAt(lat, lon);
       return { name: `${lat},${lon}`, latitude: lat, longitude: lon, timezone, label: `${lat}, ${lon}`, resolved_by: "coordinates" };
+    }
+
+    // "Florida" is the US state, not the town of that name in Cuba: use the state capital and say so
+    const capital = STATE_CAPITALS[norm(text)];
+    if (capital) {
+      const place = await resolve(`${capital}, ${text}`);
+      return { ...place, assumption: `"${text}" was read as the US state: conditions are taken at its capital, ${place.label}, and are not a state-wide average.` };
     }
 
     // "Baltimore MD" and "Washington D.C." name a US state or district without a comma
