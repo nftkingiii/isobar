@@ -153,6 +153,109 @@ input_schema:
       maximum: 240
       description: Window in hours.
 
+output_schema:
+  type: object
+  description: Fields depend on the endpoint called; a field that does not apply is left out.
+  properties:
+    location:
+      type: string
+    when:
+      type: string
+    temp_max_c:
+      type: number
+    temp_min_c:
+      type: number
+    precipitation_probability_pct:
+      type: number
+    condition:
+      type: string
+    precipitation_mm:
+      type: number
+    weather_code:
+      type: number
+    window_hours:
+      type: number
+    hours_covered:
+      type: number
+    wind_max_kmh:
+      type: number
+    wind_gust_kmh:
+      type: number
+    issued_at:
+      type: string
+    utc_offset:
+      type: string
+    latitude:
+      type: number
+    longitude:
+      type: number
+    timezone:
+      type: string
+    source:
+      type: string
+    cross_check:
+      type: string
+    answer:
+      type: string
+    confidence:
+      type: number
+    reason:
+      type: string
+    risk_score:
+      type: number
+    risk_level:
+      type: string
+    peak_gust_kmh:
+      type: number
+    window:
+      type: string
+    alerts_count:
+      type: number
+    alerts_checked:
+      type: string
+    top_alert:
+      type: string
+    top_alert_severity:
+      type: string
+    top_alert_headline:
+      type: string
+    top_alert_area:
+      type: string
+    top_alert_ends:
+      type: string
+    alert_events:
+      type: string
+    thunder_forecast:
+      type: boolean
+    risk_driver:
+      type: string
+    forecast_risk:
+      type: number
+    temperature_c:
+      type: number
+    observed_at:
+      type: string
+    age_minutes:
+      type: number
+    second_source:
+      type: string
+    second_source_temperature_c:
+      type: number
+    source_difference_c:
+      type: number
+    date:
+      type: string
+    precipitation_class:
+      type: string
+    source_model:
+      type: string
+    grid_latitude:
+      type: number
+    grid_longitude:
+      type: number
+    local_today:
+      type: string
+
 semantics:
   signal_mapping:
     label_field: answer
