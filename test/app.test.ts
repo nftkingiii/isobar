@@ -104,18 +104,29 @@ test("verify: unit mismatch, bad date and out-of-range tolerance are refused", a
   assert.equal((await app("/verify", new URLSearchParams({ location: "London" }))).body.error, "missing_date");
 });
 
-test("places: ambiguous names are refused with candidates, a qualifier resolves them and is never dropped", async () => {
+test("places: a bare name shared by several places uses the most populous and says so; a qualifier picks another and is never dropped", async () => {
   for (const n of ["verify ambiguous springfield", "forecast ambiguous", "storm ambiguous"]) {
     const { r } = await replay(n);
-    assert.equal(r.status, 400, n);
-    assert.equal(r.body.error, "ambiguous_location", n);
-    assert.ok((r.body.candidates as string[]).length >= 2);
+    assert.equal(r.status, 200, n);
+    assert.match(String(r.body.location), /Springfield, Missouri/, n);
+    assert.match(String(r.body.assumption), /most populous/, n);
+    assert.match(String(r.body.answer), /Assumption: .*most populous/, n);
+    assert.ok((r.body.confidence as number) <= 0.85, n);
   }
   assert.match(String((await replay("verify qualified springfield")).r.body.location), /Illinois/);
+  assert.equal((await replay("verify qualified springfield")).r.body.assumption, undefined);
   assert.match(String((await replay("verify paris texas")).r.body.location), /Texas/);
   const nowhere = await replay("verify paris in nowhere");
   assert.equal(nowhere.r.status, 404);
   assert.equal(nowhere.r.body.error, "unknown_location");
+});
+
+test("places: a name with no population to choose by is still refused with candidates", async () => {
+  const rows = [place({ name: "Nowhereton", population: undefined, admin1: "A" }), place({ name: "Nowhereton", population: undefined, admin1: "B" })];
+  const app = createApp(ctxFor(synth({ geocoding: geoOf(rows) }), NOW));
+  const r = await app("/forecast", new URLSearchParams({ location: "Nowhereton" }));
+  assert.equal(r.status, 400);
+  assert.equal(r.body.error, "ambiguous_location");
 });
 
 test("places: unresolvable places are refused by all three endpoints", async () => {
@@ -156,16 +167,22 @@ test("forecast: window outside 1..240 is refused", async () => {
 });
 
 test("storm: no active alerts is an answer, not an error", async () => {
-  for (const n of ["storm kansas nws", "storm anchorage nws", "storm berlin meteoalarm"]) {
+  let quiet = 0;
+  for (const n of ["storm kansas nws", "storm anchorage nws", "storm berlin meteoalarm", "storm madrid meteoalarm", "storm reykjavik meteoalarm", "storm seattle nws"]) {
     const { r } = await replay(n);
     assert.equal(r.status, 200, n);
-    assert.equal(r.body.alerts_count, 0, n);
-    assert.match(String(r.body.answer), /no official warnings/);
+    if (r.body.alerts_count === 0) {
+      quiet++;
+      assert.match(String(r.body.answer), /no official warnings/, n);
+    } else {
+      assert.match(String(r.body.answer), /official warning/, n);
+    }
     assert.ok(["LOW", "MODERATE", "HIGH", "SEVERE"].includes(String(r.body.risk_level)));
     assert.equal(typeof r.body.risk_score, "number");
     assert.equal(typeof r.body.peak_gust_kmh, "number");
     assert.equal(typeof r.body.window, "string");
   }
+  assert.ok(quiet >= 3, "the recording should include several quiet places");
 });
 
 test("storm: a country with no free feed is forecast-only and says so", async () => {
@@ -370,8 +387,9 @@ test("temperature: places resolve as for the other endpoints, coordinates includ
   assert.match(String((await replayTemp("temperature qualified paris texas")).r.body.location), /Texas/);
   assert.equal((await replayTemp("temperature coordinates")).r.body.latitude, 40.71);
   const amb = (await replayTemp("temperature ambiguous")).r;
-  assert.equal(amb.status, 400);
-  assert.equal(amb.body.error, "ambiguous_location");
+  assert.equal(amb.status, 200);
+  assert.match(String(amb.body.location), /Springfield, Missouri/);
+  assert.match(String(amb.body.answer), /Assumption: .*most populous/);
   const unk = (await replayTemp("temperature unknown")).r;
   assert.equal(unk.status, 404);
   assert.equal(unk.body.error, "unknown_location");
@@ -426,4 +444,127 @@ test("temperature: Open-Meteo down gives 502 after one retry, not a guess from t
   const r = await app("/temperature", new URLSearchParams({ location: "Zed" }));
   assert.equal(r.status, 502);
   assert.equal(calls, 2);
+});
+
+// ---- leaderboard failures of 2026-12-23 (isobar.tsv): each case is replayed from a live recording ----
+
+test("tsv forecast: Salinas (refused as ambiguous) now resolves to Salinas, California, with the assumption stated", async () => {
+  const { r } = await replay("forecast salinas most populous");
+  assert.equal(r.status, 200);
+  assert.match(String(r.body.location), /Salinas, California/);
+  assert.match(String(r.body.answer), /Assumption: "Salinas" matches \d+ places; the most populous, Salinas, California/);
+  assert.equal(typeof r.body.temp_max_c, "number");
+});
+
+test("tsv forecast: 'Istanbul, T\u00fcrkiye' (refused as unknown) resolves to Istanbul", async () => {
+  const { r } = await replay("forecast istanbul turkiye");
+  assert.equal(r.status, 200);
+  assert.match(String(r.body.location), /Istanbul/);
+  assert.equal(r.body.assumption, undefined);
+});
+
+test("tsv forecast: the answer states period, units, wind, gusts, precipitation, retrieval time and that these are model forecasts", async () => {
+  const b = (await replay("forecast kashan full detail")).r.body;
+  const a = String(b.answer);
+  assert.match(a, /2026-12-23T\d\d:00 to 2026-12-24T\d\d:00 local time \(Asia\/Tehran\), next 24 h \(UTC\+03:30\)/);
+  assert.match(a, /degrees Celsius.*°C.*°F/);
+  assert.match(a, /peak chance of precipitation \d+%/);
+  assert.match(a, /wind up to [\d.]+ km\/h, gusts to [\d.]+ km\/h/);
+  assert.match(a, /Retrieved 2026-12-23T[\d:]+Z \(UTC\)/);
+  assert.match(a, /no separate model-run time/);
+  assert.match(a, /not observations/);
+  assert.equal(typeof b.wind_max_kmh, "number");
+  assert.equal(typeof b.wind_gust_kmh, "number");
+  assert.ok((b.wind_gust_kmh as number) >= (b.wind_max_kmh as number));
+  assert.equal(b.utc_offset, "UTC+03:30");
+});
+
+test("tsv forecast: a country is forecast at its reference point and the answer says so", async () => {
+  const { r } = await replay("forecast portugal country");
+  assert.equal(r.status, 200);
+  assert.equal(r.body.location, "Portugal");
+  assert.match(String(r.body.answer), /Assumption: "Portugal" is a country, not a point/);
+});
+
+test("tsv storm: NWS zone names joined by semicolons are resolved by zone, with their warnings", async () => {
+  for (const [n, a, b] of [
+    ["storm sb coast zones", "Santa Barbara County Southwestern Coast", "Santa Barbara County Southeastern Coast"],
+    ["storm slo beaches zones", "San Luis Obispo County Beaches", "Santa Barbara County Central Coast Beaches"],
+  ] as const) {
+    const { r, misses } = await replay(n);
+    assert.equal(r.status, 200, n);
+    assert.match(String(r.body.location), new RegExp(`${a}, CA; ${b}, CA`), n);
+    assert.equal(r.body.alerts_checked, "nws", n);
+    assert.match(String(r.body.assumption), /NWS forecast zone \(CAZ\d+\).*NWS forecast zone \(CAZ\d+\).*Several areas/, n);
+    assert.equal(typeof r.body.risk_score, "number", n);
+    assert.deepEqual(misses, [], n);
+  }
+});
+
+test("tsv storm: 'Name, State' zone names (Northwest Randolph WV, Northwest Pocahontas WV, Far Northeast Highlands NM) resolve", async () => {
+  for (const [n, loc, id] of [
+    ["storm randolph wv zone", "Northwest Randolph, WV", "WVZ"],
+    ["storm pocahontas wv zone", "Northwest Pocahontas, WV", "WVZ"],
+    ["storm new mexico zone", "Far Northeast Highlands, NM", "NMZ"],
+  ] as const) {
+    const { r } = await replay(n);
+    assert.equal(r.status, 200, n);
+    assert.equal(r.body.location, loc, n);
+    assert.match(String(r.body.assumption), new RegExp(`NWS forecast zone \\(${id}\\d+\\)`), n);
+    assert.match(String(r.body.answer), /Assumption: /, n);
+  }
+});
+
+test("tsv storm: 'Baltimore MD/Washington DC' is two places and the larger risk of the two is reported", async () => {
+  const { r } = await replay("storm baltimore washington");
+  assert.equal(r.status, 200);
+  assert.match(String(r.body.location), /^Baltimore, Maryland, United States; Washington/);
+  assert.match(String(r.body.assumption), /Several areas were named/);
+});
+
+test("tsv storm: countries (Portugal, Madagascar, Australia) are assessed at their reference point and say so", async () => {
+  for (const [n, name] of [["storm portugal country", "Portugal"], ["storm madagascar country", "Madagascar"], ["storm australia country", "Australia"]] as const) {
+    const { r } = await replay(n);
+    assert.equal(r.status, 200, n);
+    assert.equal(r.body.location, name, n);
+    assert.match(String(r.body.assumption), /is a country, not a point/, n);
+    assert.equal(typeof r.body.risk_score, "number", n);
+  }
+  assert.equal((await replay("storm portugal country")).r.body.alerts_checked, "meteoalarm");
+  assert.equal((await replay("storm madagascar country")).r.body.alerts_checked, "no_official_feed");
+});
+
+test("storm: an unknown name that is also not a zone is still refused", async () => {
+  const { r } = await replay("storm unknown");
+  assert.equal(r.status, 404);
+  assert.equal(r.body.error, "unknown_location");
+});
+
+test("tsv verify: the recorded day is described in words, so a claim such as 'heavy rain' can be judged", async () => {
+  const rot = (await replay("verify rotterdam rain class")).r.body;
+  assert.equal(rot.precipitation_class, "light");
+  assert.match(String(rot.answer), /Precipitation for the day was light \(daily total 1\.9 mm/);
+  const dry = (await replay("verify london era5")).r.body;
+  assert.match(String(dry.answer), /none recorded \(a dry day\)/);
+});
+
+test("zones: an NWS zone with several same-named zones in different states names the one it used", async () => {
+  const feat = (id: string, st: string) => ({ properties: { id, name: "Northwest Testing", state: st } });
+  const outline = { geometry: { type: "Polygon", coordinates: [[[-80, 38], [-79, 38], [-79, 39], [-80, 39], [-80, 38]]] } };
+  const app = createApp(
+    ctxFor(
+      synth({
+        geocoding: () => json({}),
+        "api.weather.gov/zones?": () => json({ features: [feat("WVZ001", "WV"), feat("MDZ001", "MD")] }),
+        "api.weather.gov/zones/forecast/": () => json(outline),
+        "api.weather.gov/alerts": () => json({ features: [] }),
+        "api.open-meteo.com": hourlyOf(10, 0),
+      }),
+      NOW,
+    ),
+  );
+  const r = await app("/storm", new URLSearchParams({ location: "Northwest Testing" }));
+  assert.equal(r.status, 200);
+  assert.match(String(r.body.assumption), /using WVZ001 of 2 zones with that name \(WVZ001, MDZ001\)/);
+  assert.equal(r.body.latitude, 38.4);
 });

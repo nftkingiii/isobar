@@ -18,9 +18,13 @@ export interface Place {
   label: string;
   /** "geocoded" for a name, "coordinates" for a lat,lon pair given directly */
   resolved_by: "geocoded" | "coordinates";
+  /** a whole country was named: it is assessed at the country's reference point */
+  scope?: "country";
+  /** plain-language note on a choice made for the caller (most populous match, country reference point); stated in the answer */
+  assumption?: string;
 }
 
-const US_STATES: Record<string, string> = {
+export const US_STATES: Record<string, string> = {
   al: "alabama", ak: "alaska", az: "arizona", ar: "arkansas", ca: "california", co: "colorado", ct: "connecticut",
   de: "delaware", fl: "florida", ga: "georgia", hi: "hawaii", id: "idaho", il: "illinois", in: "indiana", ia: "iowa",
   ks: "kansas", ky: "kentucky", la: "louisiana", me: "maine", md: "maryland", ma: "massachusetts", mi: "michigan",
@@ -34,7 +38,7 @@ const US_STATES: Record<string, string> = {
 const COUNTRY_ALIASES: Record<string, string> = {
   usa: "US", us: "US", "u.s.": "US", "u.s.a.": "US", "united states of america": "US", america: "US",
   uk: "GB", "u.k.": "GB", britain: "GB", "great britain": "GB", "united kingdom": "GB",
-  uae: "AE", holland: "NL", "south korea": "KR", korea: "KR", russia: "RU", czech: "CZ", "czech republic": "CZ",
+  turkiye: "TR", turkey: "TR", "t\u00fcrkiye": "TR", uae: "AE", holland: "NL", "south korea": "KR", korea: "KR", russia: "RU", czech: "CZ", "czech republic": "CZ",
 };
 
 export const norm = (s: string): string =>
@@ -52,6 +56,8 @@ function matchesQualifier(r: any, q: string): boolean {
   const cc = String(r.country_code ?? "").toUpperCase();
   if (n.length === 2 && cc === n.toUpperCase()) return true;
   if (COUNTRY_ALIASES[n] && COUNTRY_ALIASES[n] === cc) return true;
+  const c = norm(r.country ?? "");
+  if (c && (c.endsWith(` ${n}`) || c.startsWith(`${n} `))) return true;
   if (cc === "US" && US_STATES[n] && norm(r.admin1 ?? "") === US_STATES[n]) return true;
   return false;
 }
@@ -98,7 +104,12 @@ export function createGeo(ctx: Ctx) {
       return { name: `${lat},${lon}`, latitude: lat, longitude: lon, timezone, label: `${lat}, ${lon}`, resolved_by: "coordinates" };
     }
 
-    const [head, ...quals] = text.split(",").map((s) => s.trim()).filter(Boolean);
+    // "Baltimore MD" and "Washington D.C." name a US state or district without a comma
+    const tail = /^(.+?)\s+(d\.?c\.?|[A-Za-z]{2})$/i.exec(text);
+    const code = tail ? norm(tail[2]!).replace(/\./g, "") : "";
+    const useLoose = !!tail && !text.includes(",") && !!US_STATES[code] && (await search(text)).length === 0;
+    const loose = useLoose ? `${tail![1]}, ${code}` : text;
+    const [head, ...quals] = loose.split(",").map((s) => s.trim()).filter(Boolean);
     if (!head || head.length < 2) throw new HttpError(400, "unknown_location", { location: raw });
     const rows = await search(head);
     let pool = rows.filter((r) => quals.every((q) => matchesQualifier(r, q)));
@@ -113,17 +124,40 @@ export function createGeo(ctx: Ctx) {
     if (exact.length) pool = exact;
     pool = [...pool].sort((a, b) => (b.population ?? 0) - (a.population ?? 0));
 
-    const top = pool[0]!;
-    const second = pool[1];
+    // a bare country name means the country itself
+    const country = quals.length === 0 ? pool.find((r) => r.feature_code === "PCLI") : undefined;
+    const top = country ?? pool[0]!;
+    const second = pool.find((r) => r !== top);
     const p1 = top.population ?? 0;
     const p2 = second?.population ?? 0;
     const clear = !second || top.feature_code === "PPLC" || (p1 >= 50_000 && p1 >= 4 * p2);
-    if (!clear) {
-      throw new HttpError(400, "ambiguous_location", {
-        location: raw,
-        candidates: pool.slice(0, 5).map((r) => labelOf(r)),
-        hint: "add the region or country, for example 'Springfield, Illinois'",
-      });
+    let assumption: string | undefined;
+    if (!clear && !country) {
+      if (!p1) {
+        throw new HttpError(400, "ambiguous_location", {
+          location: raw,
+          candidates: pool.slice(0, 5).map((r) => labelOf(r)),
+          hint: "add the region or country, for example 'Springfield, Illinois'",
+        });
+      }
+      const others = pool.filter((r) => r !== top).slice(0, 3).map((r) => labelOf(r));
+      assumption = `"${raw.trim()}" matches ${pool.length} places; the most populous, ${labelOf(top)} (population ${p1.toLocaleString("en-US")}), was used. Others include ${others.join("; ")}.`;
+    }
+    if (country) {
+      const timezone = typeof top.timezone === "string" ? top.timezone : await timezoneAt(top.latitude, top.longitude);
+      return {
+        name: top.name,
+        country: top.country ?? top.name,
+        country_code: top.country_code,
+        latitude: top.latitude,
+        longitude: top.longitude,
+        timezone,
+        population: top.population,
+        label: top.country ?? top.name,
+        resolved_by: "geocoded",
+        scope: "country",
+        assumption: `"${raw.trim()}" is a country, not a point: conditions are taken at its reference point (${top.latitude}, ${top.longitude}) and are not a country-wide average.`,
+      };
     }
     if (typeof top.timezone !== "string") throw new HttpError(404, "unknown_location", { location: raw });
     return {
@@ -139,6 +173,7 @@ export function createGeo(ctx: Ctx) {
       population: top.population,
       label: labelOf(top),
       resolved_by: "geocoded",
+      ...(assumption ? { assumption } : {}),
     };
   };
 }

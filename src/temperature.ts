@@ -54,6 +54,7 @@ export function createTemperature(ctx: Ctx, deps: { geo: (s: string) => Promise<
     const diff = second == null ? null : round(Math.abs(second - cur.temperature_c), 1);
     return {
       location: place.label,
+      ...(place.assumption ? { assumption: place.assumption } : {}),
       temperature_c: cur.temperature_c,
       observed_at: cur.observed_at,
       age_minutes: Math.max(0, Math.round((ctx.now() - cur.observed_ms) / 60_000)),

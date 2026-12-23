@@ -1,7 +1,7 @@
 // WEATHER_FORECAST_GENERAL: the forecast for the next `window_hours` hours at a place, from Open-Meteo's
 // forecast API (best-match blend of national models). For US points, the NWS hourly gridpoint forecast is read
 // as an independent cross-check of the high and low.
-import { fetchJson, HttpError, round, TtlCache, USER_AGENT, type Ctx } from "./core.ts";
+import { fetchJson, HttpError, iso, round, TtlCache, USER_AGENT, type Ctx } from "./core.ts";
 import type { Place } from "./geo.ts";
 import { conditionOf, isThunder } from "./wmo.ts";
 
@@ -12,7 +12,9 @@ export interface Hourly {
   precipitation: number[];
   weather_code: number[];
   wind_gusts_10m: number[];
+  wind_speed_10m: (number | null)[];
   timezone: string;
+  utc_offset_seconds: number;
 }
 
 export function createHourly(ctx: Ctx) {
@@ -21,11 +23,11 @@ export function createHourly(ctx: Ctx) {
     const key = `${place.latitude},${place.longitude},${hours}`;
     const hit = cache.get(key);
     if (hit) return hit;
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_gusts_10m&forecast_hours=${hours}&timezone=${encodeURIComponent(place.timezone)}&wind_speed_unit=kmh`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_gusts_10m,wind_speed_10m&forecast_hours=${hours}&timezone=${encodeURIComponent(place.timezone)}&wind_speed_unit=kmh`;
     const { status, json } = await fetchJson(ctx, url);
     const h = json?.hourly;
     if (status !== 200 || !h || !Array.isArray(h.time) || !h.time.length) throw new HttpError(502, "forecast_unavailable");
-    const out: Hourly = { ...h, timezone: json.timezone ?? place.timezone };
+    const out: Hourly = { ...h, wind_speed_10m: h.wind_speed_10m ?? [], timezone: json.timezone ?? place.timezone, utc_offset_seconds: Number(json.utc_offset_seconds ?? 0) };
     if (out.temperature_2m.some((v) => typeof v !== "number")) throw new HttpError(502, "forecast_incomplete");
     cache.set(key, out);
     return out;
@@ -45,6 +47,11 @@ export function windowCondition(codes: number[]): { code: number; condition: str
   if (wet.length) return { code: wet[0]![0], condition: conditionOf(wet[0]![0]) ?? "precipitation" };
   const common = [...counts].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]![0];
   return { code: common, condition: conditionOf(common) ?? "unknown" };
+}
+
+export function utcOffset(sec: number): string {
+  const a = Math.abs(sec);
+  return `UTC${sec < 0 ? "-" : "+"}${String(Math.floor(a / 3600)).padStart(2, "0")}:${String(Math.floor((a % 3600) / 60)).padStart(2, "0")}`;
 }
 
 const fToC = (f: number) => ((f - 32) * 5) / 9;
@@ -99,6 +106,8 @@ export function createForecast(ctx: Ctx, deps: { geo: (s: string) => Promise<Pla
     const tmax = round(Math.max(...temps), 1);
     const tmin = round(Math.min(...temps), 1);
     const cond = windowCondition(codes);
+    const winds = h.wind_speed_10m.slice(0, n).filter((v): v is number => typeof v === "number");
+    const gusts = h.wind_gusts_10m.slice(0, n).filter((v): v is number => typeof v === "number");
     const diff = nws ? round(Math.max(Math.abs(nws.max_c - tmax), Math.abs(nws.min_c - tmin)), 1) : null;
     return {
       location: place.label,
@@ -111,6 +120,11 @@ export function createForecast(ctx: Ctx, deps: { geo: (s: string) => Promise<Pla
       weather_code: cond.code,
       window_hours: hours,
       hours_covered: n,
+      ...(winds.length ? { wind_max_kmh: round(Math.max(...winds), 1) } : {}),
+      ...(gusts.length ? { wind_gust_kmh: round(Math.max(...gusts), 1) } : {}),
+      issued_at: iso(ctx.now()),
+      utc_offset: utcOffset(h.utc_offset_seconds),
+      ...(place.assumption ? { assumption: place.assumption } : {}),
       latitude: place.latitude,
       longitude: place.longitude,
       timezone: h.timezone,

@@ -1,6 +1,6 @@
 // Records live upstream responses for each scenario into test/fixtures/recorded.json: npm run record
 // The tests then replay them with the same clock, so every recorded answer is reproduced without a network.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createApp, defaultCtx } from "../src/app.ts";
 import { ctxFor, recordingFetch, replayFetch, type Entry, type Scenario } from "../test/replay.ts";
 
@@ -49,6 +49,42 @@ add("storm lagos no feed", "/storm", { location: "Lagos, Nigeria", window_hours:
 add("storm unknown", "/storm", { location: "Qwzxplatz" });
 add("storm ambiguous", "/storm", { location: "Springfield" });
 
+// forecast: places the leaderboard asked about that used to be refused
+add("forecast salinas most populous", "/forecast", { location: "Salinas", window_hours: "24" });
+add("forecast istanbul turkiye", "/forecast", { location: "Istanbul, T\u00fcrkiye", window_hours: "24" });
+add("forecast kashan full detail", "/forecast", { location: "Kashan, Iran", window_hours: "24" });
+add("forecast springfield most populous", "/forecast", { location: "Springfield" });
+add("forecast portugal country", "/forecast", { location: "Portugal", window_hours: "24" });
+
+// storm: NWS zone names, several areas, countries
+add("storm sb coast zones", "/storm", { location: "Santa Barbara County Southwestern Coast; Santa Barbara County Southeastern Coast", window_hours: "24" });
+add("storm slo beaches zones", "/storm", { location: "San Luis Obispo County Beaches; Santa Barbara County Central Coast Beaches", window_hours: "24" });
+add("storm randolph wv zone", "/storm", { location: "Northwest Randolph, West Virginia", window_hours: "24" });
+add("storm pocahontas wv zone", "/storm", { location: "Northwest Pocahontas, West Virginia", window_hours: "24" });
+add("storm new mexico zone", "/storm", { location: "Far Northeast Highlands, New Mexico", window_hours: "24" });
+add("storm baltimore washington", "/storm", { location: "Baltimore MD/Washington DC", window_hours: "24" });
+add("storm portugal country", "/storm", { location: "Portugal", window_hours: "24" });
+add("storm madagascar country", "/storm", { location: "Madagascar", window_hours: "24" });
+add("storm australia country", "/storm", { location: "Australia", window_hours: "24" });
+
+// verify: the day described in words so a claim such as "heavy rain" can be judged
+add("verify rotterdam rain class", "/verify", { location: "Rotterdam", date: "2026-12-20" });
+add("verify antwerp", "/verify", { location: "Antwerp", date: "2026-12-21" });
+
+/** Keep the recorded NWS zone lists small: the zones that name the query, plus a few others (a zone outline is only about 30 KB and is kept whole, since its centre decides the forecast URL). */
+function trimZones(entries: Record<string, Entry>, location: string): void {
+  const names = location.split(/[;/]/).map((x) => x.split(",")[0]!.trim().toLowerCase()).filter(Boolean);
+  for (const [k, e] of Object.entries(entries)) {
+    if (k.includes("api.weather.gov/zones?")) {
+      const j = JSON.parse(e.body);
+      const f: any[] = j.features ?? [];
+      const mine = f.filter((x) => names.includes(String(x.properties?.name ?? "").toLowerCase()));
+      const rest = f.filter((x) => !mine.includes(x)).slice(0, 8);
+      entries[k] = { status: e.status, body: JSON.stringify({ ...j, features: [...mine, ...rest] }) };
+    }
+  }
+}
+
 /** Keep recorded MeteoAlarm country feeds small: every warning that names the place, plus a few others. */
 function trimFeeds(entries: Record<string, Entry>, location: string): void {
   const head = location.split(",")[0]!.trim().toLowerCase();
@@ -63,18 +99,23 @@ function trimFeeds(entries: Record<string, Entry>, location: string): void {
   }
 }
 
+// ONLY=<regex> re-records just the matching scenarios and keeps the rest of the file
+const only = process.env.ONLY ? new RegExp(process.env.ONLY, "i") : null;
 const out: Scenario[] = [];
-for (const s of scenarios) {
+for (const s of scenarios.filter((x) => !only || only.test(x.name))) {
   const entries: Record<string, Entry> = {};
   const now = Date.now();
   const app = createApp(ctxFor(recordingFetch(real.fetch, entries), now));
   const r = await app(s.path, new URLSearchParams(s.query));
   trimFeeds(entries, s.query.location ?? "");
+  trimZones(entries, s.query.location ?? "");
   // the stored answer is what the trimmed recording replays to, so the tests compare like with like
   const { fetch: replay } = replayFetch(entries);
   const again = await createApp(ctxFor(replay, now))(s.path, new URLSearchParams(s.query));
   console.log(again.status, s.name, JSON.stringify(again.body).slice(0, 200));
   out.push({ name: s.name, path: s.path, query: s.query, now, entries, status: again.status, body: again.body });
 }
-writeFileSync(new URL("../test/fixtures/recorded.json", import.meta.url), JSON.stringify(out, null, 1));
+const file = new URL("../test/fixtures/recorded.json", import.meta.url);
+const merged = only ? [...(JSON.parse(readFileSync(file, "utf8")) as Scenario[]).filter((x) => !out.some((o) => o.name === x.name)), ...out] : out;
+writeFileSync(file, JSON.stringify(merged, null, 1));
 console.log(`recorded ${out.length} scenarios`);

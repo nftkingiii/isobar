@@ -63,4 +63,8 @@ const server = createServer(async (req, res) => {
 });
 
 const port = Number(process.env.PORT ?? 8080);
-server.listen(port, process.env.HOST ?? "0.0.0.0", () => console.log(`isobar listening on ${port}`));
+server.listen(port, process.env.HOST ?? "0.0.0.0", () => {
+  console.log(`isobar listening on ${port}`);
+  // warm the NWS zone list (7 MB, about 6 s) so the first storm request naming a zone is not the slow one
+  if (!process.env.ISOBAR_NO_WARMUP) void handle("/storm", new URLSearchParams({ location: "Santa Barbara County Southwestern Coast" })).catch(() => {});
+});

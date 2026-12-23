@@ -10,7 +10,7 @@ const n1 = (v: unknown): string => {
 };
 
 function verifyText(b: Body): { answer: string; confidence: number; reason: string } {
-  const observed = `On ${b.date} ${b.location} recorded a high of ${n1(b.temp_max_c)} °C, a low of ${n1(b.temp_min_c)} °C and ${n1(b.precipitation_mm)} mm of precipitation (${b.condition}).`;
+  const observed = `On ${b.date} ${b.location} recorded a high of ${n1(b.temp_max_c)} °C, a low of ${n1(b.temp_min_c)} °C and ${n1(b.precipitation_mm)} mm of precipitation (${b.condition}). Precipitation for the day was ${b.precipitation_class === "none recorded" ? "none recorded (a dry day)" : `${b.precipitation_class} (daily total ${n1(b.precipitation_mm)} mm; light up to 2.5 mm, moderate up to 10 mm, heavy up to 50 mm)`}${Number(b.temp_min_c) <= 0 ? "; the low was at or below freezing" : ""}.`;
   const station =
     b.cross_check === "unavailable"
       ? " No NOAA GHCN-Daily station within 35 km reported that day, so there is no station cross-check."
@@ -42,19 +42,32 @@ function verifyText(b: Body): { answer: string; confidence: number; reason: stri
 }
 
 export function explain(path: string, b: Body): { answer: string; confidence: number; reason: string } {
+  const e = explainBase(path, b);
+  if (typeof b.assumption !== "string" || !b.assumption) return e;
+  return { answer: `${e.answer} Assumption: ${b.assumption}`, confidence: Math.min(e.confidence, 0.85), reason: `${e.reason} Assumption: ${b.assumption}` };
+}
+
+function explainBase(path: string, b: Body): { answer: string; confidence: number; reason: string } {
   switch (path) {
     case "/verify":
       return verifyText(b);
     case "/forecast": {
-      const rain = b.precipitation_probability_pct != null ? `, with a peak ${n1(b.precipitation_probability_pct)}% chance of precipitation` : "";
+      const f = (c: unknown) => n1((Number(c) * 9) / 5 + 32);
+      const rain = b.precipitation_probability_pct != null ? `peak chance of precipitation ${n1(b.precipitation_probability_pct)}%, about ${n1(b.precipitation_mm)} mm in total` : `about ${n1(b.precipitation_mm)} mm of precipitation in total`;
+      const wind = b.wind_max_kmh != null ? `sustained wind up to ${n1(b.wind_max_kmh)} km/h${b.wind_gust_kmh != null ? `, gusts to ${n1(b.wind_gust_kmh)} km/h` : ""}` : "wind not available";
       const nws =
         b.cross_check === "agrees" || b.cross_check === "differs"
           ? ` The NWS hourly gridpoint forecast gives ${n1(b.nws_temp_max_c)} °C / ${n1(b.nws_temp_min_c)} °C, which ${b.cross_check === "agrees" ? "agrees within 3 °C" : `differs by ${n1(b.nws_max_diff_c)} °C`}.`
           : "";
       return {
-        answer: `${b.location}, next ${b.window_hours} h: high ${n1(b.temp_max_c)} °C, low ${n1(b.temp_min_c)} °C, ${b.condition}${rain}.`,
+        answer:
+          `Forecast for ${b.location}: ${b.when} (${b.utc_offset}). ` +
+          `Temperature (degrees Celsius): high ${n1(b.temp_max_c)} °C, low ${n1(b.temp_min_c)} °C (${f(b.temp_max_c)} °F / ${f(b.temp_min_c)} °F). ` +
+          `Precipitation: ${rain}. Wind: ${wind}. Expected conditions: ${b.condition}. ` +
+          `Retrieved ${b.issued_at} (UTC) from the Open-Meteo hourly forecast; the source publishes no separate model-run time, so the retrieval time is given rather than an issue time. ` +
+          `These are model forecasts, not observations.${nws}`,
         confidence: b.cross_check === "agrees" ? 0.92 : b.cross_check === "differs" ? 0.78 : 0.86,
-        reason: `Open-Meteo hourly forecast (best-match blend of national weather models) for ${b.hours_covered} hours from ${b.when}; the high and low are the extremes of the hourly 2 m temperatures in that window and the condition is the most significant weather lasting two hours or more.${nws}`,
+        reason: `Open-Meteo hourly forecast (best-match blend of national weather-service models) for ${b.hours_covered} hours; the high and low are the extremes of the hourly 2 m temperatures in the window, the wind figures are the maxima of the hourly 10 m speed and gusts, and the condition is the most significant weather lasting two hours or more.${nws}`,
       };
     }
     case "/temperature": {

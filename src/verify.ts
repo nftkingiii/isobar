@@ -135,6 +135,7 @@ export function createVerify(ctx: Ctx) {
         temp_max_c: round(tmax.value, 1),
         temp_min_c: round(tmin.value, 1),
         precipitation_mm: round(prcp.value ?? 0, 1),
+        precipitation_class: rainClass(round(prcp.value ?? 0, 1)),
         condition: conditionOf(code.value) ?? "unknown",
         weather_code: code.value,
         source: tmax.model === "era5" ? "open-meteo archive, ERA5 reanalysis" : "open-meteo archive, ECMWF IFS analysis (ERA5 not yet published for this date)",
@@ -158,6 +159,7 @@ export function createVerify(ctx: Ctx) {
 
     const out: Record<string, unknown> = {
       location: place.label,
+      ...(place.assumption ? { assumption: place.assumption } : {}),
       date,
       ...rec,
       latitude: place.latitude,
@@ -187,4 +189,9 @@ export function createVerify(ctx: Ctx) {
     }
     return out;
   };
+}
+
+/** Daily-total precipitation in plain words, so a claim such as "heavy rain" can be judged against the record. */
+export function rainClass(mm: number): string {
+  return mm < 0.1 ? "none recorded" : mm <= 2.5 ? "light" : mm <= 10 ? "moderate" : mm <= 50 ? "heavy" : "very heavy";
 }
